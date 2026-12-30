@@ -19,6 +19,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.nehuatl.llamacpp.LlamaHelper
 
+private enum class GenerationMode {
+    NONE,
+    BLUEPRINT,
+    STORY_START,
+    STORY_CONTINUE
+}
+
 data class VelvetUiState(
     val modelUri: String = "",
     val modelName: String = "No GGUF model loaded",
@@ -27,17 +34,23 @@ data class VelvetUiState(
     val isModelLoading: Boolean = false,
     val isModelLoaded: Boolean = false,
     val isGenerating: Boolean = false,
+    val isBuildingBlueprint: Boolean = false,
     val statusMessage: String = "Pick a local .gguf model to begin.",
     val errorMessage: String? = null,
     val selectedFormat: PromptFormat = PromptFormat.CHATML,
     val selectedTone: StoryTone = StoryTone.DARK_OBSESSION,
     val selectedPov: StoryPov = StoryPov.FIRST,
-    val heatLevel: Int = 9,
-    val storyTitle: String = "Midnight Confession",
-    val characters: String = "",
+    val selectedPacing: StoryPacing = StoryPacing.WORLD_BUILDER,
+    val heatLevel: Int = 8,
+    val currentChapter: Int = 1,
+    val storyTitle: String = "Untitled Story",
     val premise: String = "",
+    val worldBackground: String = "",
+    val characters: String = "",
+    val chapterPlan: String = "",
     val prefill: String = "",
     val steeringNote: String = "",
+    val blueprintPreview: String = "",
     val storyText: String = "",
     val savedStories: List<SavedStory> = emptyList(),
     val pinEnabled: Boolean = false,
@@ -69,7 +82,9 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
     )
     val uiState: StateFlow<VelvetUiState> = _uiState.asStateFlow()
 
-    // Track undo snapshot for "Undo Last Generation"
+    private var activeMode: GenerationMode = GenerationMode.NONE
+    private val rawGenerationBuffer = StringBuilder()
+    private var baseStoryText: String = ""
     private var previousStorySnapshot: String = ""
 
     init {
@@ -77,30 +92,41 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
             _llmFlow.collect { event ->
                 when (event) {
                     is LlamaHelper.LLMEvent.Ongoing -> {
-                        if (_uiState.value.isGenerating) {
-                            val clean = PromptTemplates.stripStopTokens(event.word)
-                            if (clean.isNotEmpty()) {
-                                _uiState.update { state ->
-                                    state.copy(storyText = state.storyText + clean)
-                                }
-                            }
+                        if (activeMode == GenerationMode.NONE) return@collect
+
+                        rawGenerationBuffer.append(event.word)
+                        val minChars = if (activeMode == GenerationMode.BLUEPRINT) 40 else 80
+                        val sanitized = PromptTemplates.sanitizeStreamedText(
+                            rawAccumulated = rawGenerationBuffer.toString(),
+                            minCharsBeforeStop = minChars
+                        )
+
+                        if (activeMode == GenerationMode.BLUEPRINT) {
+                            _uiState.update { it.copy(blueprintPreview = sanitized.cleanText) }
+                        } else {
+                            _uiState.update { it.copy(storyText = baseStoryText + sanitized.cleanText) }
+                        }
+
+                        if (sanitized.hitEndStop) {
+                            val finishedMode = activeMode
+                            val finalRaw = rawGenerationBuffer.toString()
+                            stopNativeOnly()
+                            finishGeneration(finishedMode, finalRaw, autoStopped = true)
                         }
                     }
 
                     is LlamaHelper.LLMEvent.Done -> {
-                        _uiState.update {
-                            it.copy(
-                                isGenerating = false,
-                                statusMessage = "Scene ready. Edit text or hit Continue."
-                            )
+                        if (activeMode != GenerationMode.NONE) {
+                            finishGeneration(activeMode, rawGenerationBuffer.toString(), autoStopped = false)
                         }
-                        autoSaveCurrentStory()
                     }
 
                     is LlamaHelper.LLMEvent.Error -> {
+                        activeMode = GenerationMode.NONE
                         _uiState.update {
                             it.copy(
                                 isGenerating = false,
+                                isBuildingBlueprint = false,
                                 isModelLoading = false,
                                 errorMessage = event.toString(),
                                 statusMessage = "Engine error occurred."
@@ -112,6 +138,41 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    private fun finishGeneration(mode: GenerationMode, rawText: String, autoStopped: Boolean) {
+        activeMode = GenerationMode.NONE
+
+        if (mode == GenerationMode.BLUEPRINT) {
+            val blueprint = PromptTemplates.parseBlueprint(rawText)
+            _uiState.update { state ->
+                state.copy(
+                    isGenerating = false,
+                    isBuildingBlueprint = false,
+                    blueprintPreview = "",
+                    worldBackground = blueprint.settingAndBackstory.ifBlank { state.worldBackground },
+                    characters = blueprint.characters.ifBlank { state.characters },
+                    chapterPlan = blueprint.chapterPlan.ifBlank { state.chapterPlan },
+                    statusMessage = "Cast, backstory & 5-chapter plan ready. Review or tap Write Chapter 1."
+                )
+            }
+            return
+        }
+
+        val finalClean = PromptTemplates.sanitizeStreamedText(rawText).cleanText.trimEnd()
+        _uiState.update {
+            it.copy(
+                storyText = (baseStoryText + finalClean).trimEnd(),
+                isGenerating = false,
+                isBuildingBlueprint = false,
+                statusMessage = if (autoStopped) {
+                    "Chapter ${it.currentChapter} complete. Edit text or tap Next Chapter."
+                } else {
+                    "Scene ready. Edit text, Continue, or tap Next Chapter."
+                }
+            )
+        }
+        autoSaveCurrentStory()
     }
 
     fun loadModel(uri: Uri) {
@@ -173,50 +234,93 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
 
     fun reloadCurrentModel() {
         val uri = _uiState.value.modelUri
-        if (uri.isNotBlank()) {
-            loadModel(Uri.parse(uri))
+        if (uri.isNotBlank()) loadModel(Uri.parse(uri))
+    }
+
+    fun generateBlueprint() {
+        val state = _uiState.value
+        if (!state.isModelLoaded || state.isGenerating) return
+
+        val seedPremise = state.premise.trim()
+        if (seedPremise.isEmpty()) {
+            _uiState.update {
+                it.copy(errorMessage = "Enter a short idea in 'Story Idea / Premise' first, then tap Build Cast & Background.")
+            }
+            return
         }
+
+        rawGenerationBuffer.clear()
+        rawGenerationBuffer.append("===SETTING===\n")
+        activeMode = GenerationMode.BLUEPRINT
+
+        val prompt = PromptTemplates.buildBlueprintPrompt(
+            format = state.selectedFormat,
+            tone = state.selectedTone,
+            premise = seedPremise,
+            existingCharacters = state.characters
+        )
+
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                isBuildingBlueprint = true,
+                blueprintPreview = "Inventing setting, cast & chapter arc...",
+                errorMessage = null,
+                statusMessage = "Building world, characters & 5-chapter plan..."
+            )
+        }
+
+        runPredict(prompt, "Blueprint generation failed.")
     }
 
     fun startFreshStory() {
         val state = _uiState.value
         if (!state.isModelLoaded || state.isGenerating) return
 
+        if (state.premise.isBlank() && state.worldBackground.isBlank() && state.prefill.isBlank()) {
+            _uiState.update {
+                it.copy(errorMessage = "Enter a Story Idea / Premise before generating Chapter 1.")
+            }
+            return
+        }
+
         previousStorySnapshot = state.storyText
         val seedText = state.prefill.trimStart()
-        val prompt = PromptTemplates.buildStartPrompt(
+        baseStoryText = seedText
+        rawGenerationBuffer.clear()
+        activeMode = GenerationMode.STORY_START
+
+        val prompt = PromptTemplates.buildChapterStartPrompt(
             format = state.selectedFormat,
             tone = state.selectedTone,
             pov = state.selectedPov,
+            pacing = state.selectedPacing,
             heatLevel = state.heatLevel,
-            premise = state.premise,
+            worldBackground = state.worldBackground,
             characters = state.characters,
+            chapterPlan = state.chapterPlan,
+            premise = state.premise,
             prefill = seedText
         )
 
         _uiState.update {
             it.copy(
+                currentChapter = 1,
                 storyText = seedText,
                 isGenerating = true,
+                isBuildingBlueprint = false,
                 errorMessage = null,
-                statusMessage = "Generating opening scene..."
+                statusMessage = "Writing Chapter 1 (${state.selectedPacing.label})..."
             )
         }
 
-        engineScope.launch {
-            runCatching { llamaHelper.predict(prompt) }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            isGenerating = false,
-                            errorMessage = err.message ?: "Inference failed."
-                        )
-                    }
-                }
-        }
+        runPredict(prompt, "Inference failed.")
     }
 
-    fun continueStory(overrideDirective: String? = null) {
+    fun continueStory(
+        overrideDirective: String? = null,
+        advanceChapter: Boolean = false
+    ) {
         val state = _uiState.value
         if (!state.isModelLoaded || state.isGenerating) return
         if (state.storyText.isBlank()) {
@@ -225,33 +329,62 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         previousStorySnapshot = state.storyText
+        val targetChapter = if (advanceChapter) state.currentChapter + 1 else state.currentChapter
+        baseStoryText = if (advanceChapter) {
+            state.storyText.trimEnd() + "\n\n"
+        } else {
+            state.storyText
+        }
+
+        rawGenerationBuffer.clear()
+        activeMode = GenerationMode.STORY_CONTINUE
+
         val directive = overrideDirective ?: state.steeringNote
         val prompt = PromptTemplates.buildContinuePrompt(
             format = state.selectedFormat,
             tone = state.selectedTone,
             pov = state.selectedPov,
+            pacing = state.selectedPacing,
             heatLevel = state.heatLevel,
-            premise = state.premise,
+            currentChapter = targetChapter,
+            advanceChapter = advanceChapter,
+            worldBackground = state.worldBackground,
             characters = state.characters,
+            chapterPlan = state.chapterPlan,
+            premise = state.premise,
             existingStory = state.storyText,
             steeringNote = directive
         )
 
         _uiState.update {
             it.copy(
+                currentChapter = targetChapter,
+                storyText = baseStoryText,
                 isGenerating = true,
+                isBuildingBlueprint = false,
                 errorMessage = null,
-                statusMessage = if (overrideDirective != null) "Steering next beat..." else "Continuing scene..."
+                statusMessage = when {
+                    advanceChapter -> "Writing Chapter $targetChapter..."
+                    overrideDirective != null -> "Steering next beat..."
+                    else -> "Continuing scene..."
+                }
             )
         }
 
+        runPredict(prompt, "Continuation failed.")
+    }
+
+    private fun runPredict(prompt: String, fallbackError: String) {
         engineScope.launch {
             runCatching { llamaHelper.predict(prompt) }
                 .onFailure { err ->
+                    activeMode = GenerationMode.NONE
                     _uiState.update {
                         it.copy(
                             isGenerating = false,
-                            errorMessage = err.message ?: "Continuation failed."
+                            isBuildingBlueprint = false,
+                            errorMessage = err.message ?: fallbackError,
+                            statusMessage = "Engine error."
                         )
                     }
                 }
@@ -259,12 +392,20 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopGeneration() {
-        _uiState.update {
-            it.copy(
-                isGenerating = false,
-                statusMessage = "Generation stopped."
-            )
+        val prevMode = activeMode
+        val snapshotRaw = rawGenerationBuffer.toString()
+        stopNativeOnly()
+        if (prevMode != GenerationMode.NONE) {
+            finishGeneration(prevMode, snapshotRaw, autoStopped = false)
+        } else {
+            _uiState.update {
+                it.copy(isGenerating = false, isBuildingBlueprint = false, statusMessage = "Generation stopped.")
+            }
         }
+    }
+
+    private fun stopNativeOnly() {
+        activeMode = GenerationMode.NONE
         engineScope.launch {
             invokeNativeIfPresent("abort", "stopPrediction", "stop")
         }
@@ -281,15 +422,30 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun clearStoryCanvas() {
+        if (_uiState.value.isGenerating) return
+        previousStorySnapshot = _uiState.value.storyText
+        _uiState.update {
+            it.copy(
+                storyText = "",
+                currentChapter = 1,
+                statusMessage = "Canvas cleared. Ready for Chapter 1."
+            )
+        }
+    }
+
     fun updateFormat(format: PromptFormat) = _uiState.update { it.copy(selectedFormat = format) }
     fun updateTone(tone: StoryTone) = _uiState.update { it.copy(selectedTone = tone) }
     fun updatePov(pov: StoryPov) = _uiState.update { it.copy(selectedPov = pov) }
+    fun updatePacing(pacing: StoryPacing) = _uiState.update { it.copy(selectedPacing = pacing) }
     fun updateHeat(heat: Int) = _uiState.update { it.copy(heatLevel = heat.coerceIn(1, 10)) }
     fun updateContextLength(ctx: Int) = _uiState.update { it.copy(contextLength = ctx) }
     fun toggleUseMmap(enabled: Boolean) = _uiState.update { it.copy(useMmap = enabled) }
     fun updateTitle(v: String) = _uiState.update { it.copy(storyTitle = v) }
-    fun updateCharacters(v: String) = _uiState.update { it.copy(characters = v) }
     fun updatePremise(v: String) = _uiState.update { it.copy(premise = v) }
+    fun updateWorldBackground(v: String) = _uiState.update { it.copy(worldBackground = v) }
+    fun updateCharacters(v: String) = _uiState.update { it.copy(characters = v) }
+    fun updateChapterPlan(v: String) = _uiState.update { it.copy(chapterPlan = v) }
     fun updatePrefill(v: String) = _uiState.update { it.copy(prefill = v) }
     fun updateSteeringNote(v: String) = _uiState.update { it.copy(steeringNote = v) }
     fun updateStoryText(v: String) = _uiState.update { it.copy(storyText = v) }
@@ -364,9 +520,7 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun lockNow() {
-        if (_uiState.value.pinEnabled) {
-            _uiState.update { it.copy(isLocked = true) }
-        }
+        if (_uiState.value.pinEnabled) _uiState.update { it.copy(isLocked = true) }
     }
 
     private fun resolveFileName(uri: Uri): String? {
@@ -389,7 +543,7 @@ class VelvetViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
-        invokeNativeIfPresent("abort", "stopPrediction", "stop")
+        stopNativeOnly()
         invokeNativeIfPresent("release", "unsetModel", "unload")
         engineScope.cancel()
     }
