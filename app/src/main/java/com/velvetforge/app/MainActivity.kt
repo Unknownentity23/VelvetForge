@@ -122,9 +122,7 @@ fun VelvetForgeApp(vm: VelvetViewModel = viewModel()) {
                         Text(if (state.pinEnabled) "PIN On" else "Set PIN")
                     }
                     if (state.pinEnabled) {
-                        TextButton(onClick = { vm.lockNow() }) {
-                            Text("Lock")
-                        }
+                        TextButton(onClick = { vm.lockNow() }) { Text("Lock") }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -151,7 +149,7 @@ fun VelvetForgeApp(vm: VelvetViewModel = viewModel()) {
                         state = state,
                         vm = vm,
                         modifier = Modifier
-                            .width(370.dp)
+                            .width(390.dp)
                             .fillMaxHeight()
                     )
                     StoryCanvasPane(
@@ -166,7 +164,7 @@ fun VelvetForgeApp(vm: VelvetViewModel = viewModel()) {
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
                     TabRow(selectedTabIndex = mobileTab) {
-                        Tab(selected = mobileTab == 0, onClick = { mobileTab = 0 }, text = { Text("Scene Director") })
+                        Tab(selected = mobileTab == 0, onClick = { mobileTab = 0 }, text = { Text("Story Architect") })
                         Tab(selected = mobileTab == 1, onClick = { mobileTab = 1 }, text = { Text("Story Canvas") })
                     }
                     Box(
@@ -220,6 +218,8 @@ private fun SceneDirectorPane(
     vm: VelvetViewModel,
     modifier: Modifier = Modifier
 ) {
+    var showAdvancedPrefill by remember { mutableStateOf(false) }
+
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
@@ -230,7 +230,7 @@ private fun SceneDirectorPane(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             // Engine Status Banner
             Surface(
@@ -245,22 +245,16 @@ private fun SceneDirectorPane(
                         fontSize = 13.sp,
                         maxLines = 1
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Ctx:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(6.dp))
-                            listOf(2048, 4096, 8192).forEach { ctx ->
-                                FilterChip(
-                                    selected = state.contextLength == ctx,
-                                    onClick = { vm.updateContextLength(ctx) },
-                                    label = { Text("${ctx / 1024}k", fontSize = 11.sp) },
-                                    modifier = Modifier.padding(end = 4.dp)
-                                )
-                            }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ctx:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp))
+                        listOf(2048, 4096, 8192).forEach { ctx ->
+                            FilterChip(
+                                selected = state.contextLength == ctx,
+                                onClick = { vm.updateContextLength(ctx) },
+                                label = { Text("${ctx / 1024}k", fontSize = 11.sp) },
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
                         }
                     }
                     Row(
@@ -309,7 +303,6 @@ private fun SceneDirectorPane(
                 }
             }
 
-            // Prompt Template Selector
             Text("Model Chat Format", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(PromptFormat.entries) { fmt ->
@@ -321,7 +314,6 @@ private fun SceneDirectorPane(
                 }
             }
 
-            // Darkness & Erotica Tone Selector
             Text("Tone & Darkness", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(StoryTone.entries) { tone ->
@@ -333,7 +325,17 @@ private fun SceneDirectorPane(
                 }
             }
 
-            // POV Selector
+            Text("Pacing (Controls Worldbuilding)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(StoryPacing.entries) { pace ->
+                    FilterChip(
+                        selected = state.selectedPacing == pace,
+                        onClick = { vm.updatePacing(pace) },
+                        label = { Text(pace.label, fontSize = 12.sp) }
+                    )
+                }
+            }
+
             Text("Point of View", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StoryPov.entries.forEach { pov ->
@@ -345,13 +347,12 @@ private fun SceneDirectorPane(
                 }
             }
 
-            // Heat Slider
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Explicit / Intensity Level", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Intensity Level", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Text("${state.heatLevel} / 10", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
                 Slider(
@@ -371,41 +372,106 @@ private fun SceneDirectorPane(
             )
 
             OutlinedTextField(
-                value = state.characters,
-                onValueChange = { vm.updateCharacters(it) },
-                label = { Text("Characters & Power Dynamic") },
-                placeholder = { Text("Names, traits, appearances, tension between them...") },
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
                 value = state.premise,
                 onValueChange = { vm.updatePremise(it) },
-                label = { Text("Premise, Kinks & Dark Themes") },
-                placeholder = { Text("Setting, explicit beats, taboo dynamics, dark hooks...") },
+                label = { Text("1. Story Idea / Premise (Put your prompt here)") },
+                placeholder = { Text("Give a 1-2 sentence idea or scenario—the AI will expand it into a full multi-chapter story.") },
                 minLines = 3,
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth()
             )
 
+            // Auto-Build World / Cast / Chapter Plan button
+            if (state.isBuildingBlueprint) {
+                Button(
+                    onClick = { vm.stopGeneration() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Stop Building Blueprint")
+                }
+                if (state.blueprintPreview.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.blueprintPreview,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = { vm.generateBlueprint() },
+                    enabled = state.isModelLoaded && !state.isGenerating,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Auto-Build Cast, Backstory & Chapters")
+                }
+            }
+
             OutlinedTextField(
-                value = state.prefill,
-                onValueChange = { vm.updatePrefill(it) },
-                label = { Text("Opening Prefill (Locks Tone Immediately)") },
-                placeholder = { Text("e.g. The lock clicked shut, and she didn't even flinch as...") },
+                value = state.worldBackground,
+                onValueChange = { vm.updateWorldBackground(it) },
+                label = { Text("Setting & Backstory (Auto-filled or editable)") },
+                placeholder = { Text("Location, weather, history, why they are here...") },
                 minLines = 2,
-                maxLines = 4,
+                maxLines = 5,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            OutlinedTextField(
+                value = state.characters,
+                onValueChange = { vm.updateCharacters(it) },
+                label = { Text("Characters & Dynamics (Auto-filled or editable)") },
+                placeholder = { Text("Names, ages, traits, tension between them...") },
+                minLines = 2,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = state.chapterPlan,
+                onValueChange = { vm.updateChapterPlan(it) },
+                label = { Text("Chapter Plan / Arc (Auto-filled or editable)") },
+                placeholder = { Text("Chapter 1 setup → Chapter 2 buildup → Chapter 3 turning point...") },
+                minLines = 2,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Hidden by default so users don't accidentally paste their prompt into Opening Prefill
+            TextButton(onClick = { showAdvancedPrefill = !showAdvancedPrefill }) {
+                Text(
+                    if (showAdvancedPrefill) "Hide Custom First Sentence (Advanced)"
+                    else "Advanced: Custom First Sentence (Optional)"
+                )
+            }
+            if (showAdvancedPrefill) {
+                OutlinedTextField(
+                    value = state.prefill,
+                    onValueChange = { vm.updatePrefill(it) },
+                    label = { Text("Exact Opening Sentence of Story Prose") },
+                    supportingText = {
+                        Text("Leave blank so the AI writes the opening itself. Do NOT paste your plot prompt here.")
+                    },
+                    placeholder = { Text("e.g. Rain hammered the attic skylight as the lights cut out...") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             Button(
                 onClick = { vm.startFreshStory() },
                 enabled = state.isModelLoaded && !state.isGenerating,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Generate New Scene")
+                Text("2. Write Chapter 1")
             }
         }
     }
@@ -429,18 +495,27 @@ private fun StoryCanvasPane(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Canvas Toolbar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = state.storyTitle.ifBlank { "Untitled Draft" },
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
+                Column {
+                    Text(
+                        text = state.storyTitle.ifBlank { "Untitled Story" },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = "Chapter ${state.currentChapter} · ${state.selectedPacing.label} · ${state.selectedPov.label}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { vm.clearStoryCanvas() }, enabled = !state.isGenerating) {
+                        Text("Clear", fontSize = 12.sp)
+                    }
                     OutlinedButton(onClick = { vm.undoLastGeneration() }, enabled = !state.isGenerating) {
                         Text("Undo", fontSize = 12.sp)
                     }
@@ -457,13 +532,12 @@ private fun StoryCanvasPane(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // Editable Book Canvas
             OutlinedTextField(
                 value = state.storyText,
                 onValueChange = { vm.updateStoryText(it) },
                 placeholder = {
                     Text(
-                        "Your unfiltered story streams here. Tap anywhere to edit, rewrite a line, or steer the plot before hitting Continue.",
+                        "Put your story idea in the left pane -> tap 'Auto-Build Cast, Backstory & Chapters' (optional) -> tap 'Write Chapter 1'.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
@@ -477,23 +551,21 @@ private fun StoryCanvasPane(
                     .weight(1f)
             )
 
-            // Steering Note for Next Beat
             OutlinedTextField(
                 value = state.steeringNote,
                 onValueChange = { vm.updateSteeringNote(it) },
                 label = { Text("Optional Steering Direction for Next Beat") },
-                placeholder = { Text("e.g. Escalate the power dynamic, introduce a dark confession...") },
+                placeholder = { Text("e.g. Introduce a new visitor, reveal a secret from their past...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Action Bar
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 item {
-                    if (state.isGenerating) {
+                    if (state.isGenerating && !state.isBuildingBlueprint) {
                         Button(
                             onClick = { vm.stopGeneration() },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
@@ -502,8 +574,8 @@ private fun StoryCanvasPane(
                         }
                     } else {
                         Button(
-                            onClick = { vm.continueStory() },
-                            enabled = state.isModelLoaded
+                            onClick = { vm.continueStory(advanceChapter = false) },
+                            enabled = state.isModelLoaded && !state.isGenerating
                         ) {
                             Text("Continue Scene")
                         }
@@ -511,18 +583,32 @@ private fun StoryCanvasPane(
                 }
                 item {
                     FilledTonalButton(
-                        onClick = {
-                            vm.continueStory("Turn up the heat dramatically. Make the physical intimacy far more explicit, raw, and intense.")
-                        },
+                        onClick = { vm.continueStory(advanceChapter = true) },
                         enabled = state.isModelLoaded && !state.isGenerating && state.storyText.isNotBlank()
                     ) {
-                        Text("Turn Up Heat")
+                        Text("Next Chapter (${state.currentChapter + 1})")
                     }
                 }
                 item {
                     FilledTonalButton(
                         onClick = {
-                            vm.continueStory("Introduce a dark psychological twist, ruthless power shift, or taboo escalation that raises the stakes.")
+                            vm.continueStory(
+                                overrideDirective = "Slow down and deepen the scene: flesh out the setting, add backstory details, introduce a subtle complication or side character reference, and linger on body language and tension.",
+                                advanceChapter = false
+                            )
+                        },
+                        enabled = state.isModelLoaded && !state.isGenerating && state.storyText.isNotBlank()
+                    ) {
+                        Text("Add Depth & Backstory")
+                    }
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = {
+                            vm.continueStory(
+                                overrideDirective = "Introduce a dark psychological twist, secret reveal, or unexpected power shift that raises the stakes.",
+                                advanceChapter = false
+                            )
                         },
                         enabled = state.isModelLoaded && !state.isGenerating && state.storyText.isNotBlank()
                     ) {
@@ -532,7 +618,23 @@ private fun StoryCanvasPane(
                 item {
                     FilledTonalButton(
                         onClick = {
-                            vm.continueStory("Focus heavily on sharp, provocative, explicit dialogue and body language between the characters.")
+                            vm.continueStory(
+                                overrideDirective = "Escalate the physical intensity and intimacy naturally from this exact moment.",
+                                advanceChapter = false
+                            )
+                        },
+                        enabled = state.isModelLoaded && !state.isGenerating && state.storyText.isNotBlank()
+                    ) {
+                        Text("Turn Up Heat")
+                    }
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = {
+                            vm.continueStory(
+                                overrideDirective = "Focus on sharp, revealing dialogue and subtext between the characters.",
+                                advanceChapter = false
+                            )
                         },
                         enabled = state.isModelLoaded && !state.isGenerating && state.storyText.isNotBlank()
                     ) {
@@ -657,11 +759,9 @@ private fun VaultLockScreen(onUnlock: (String) -> Boolean) {
                     onValueChange = {
                         pin = it.filter(Char::isDigit).take(4)
                         wrong = false
-                        if (pin.length == 4) {
-                            if (!onUnlock(pin)) {
-                                wrong = true
-                                pin = ""
-                            }
+                        if (pin.length == 4 && !onUnlock(pin)) {
+                            wrong = true
+                            pin = ""
                         }
                     },
                     label = { Text("Enter 4-Digit PIN") },
